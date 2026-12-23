@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>碰牆反彈球 Wall-Bounce Ball</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", sans-serif;
+      background-color: #1e293b;
+      color: #f8fafc;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      gap: 24px;
+      padding: 32px 16px;
+      margin: 0;
+      flex-wrap: wrap;
+    }
+    .game-box {
+      text-align: center;
+    }
+    canvas {
+      background-color: #0f172a;
+      border: 3px solid #94a3b8;
+      border-bottom: 3px dashed #ef4444;
+      border-radius: 8px;
+      display: block;
+      cursor: none;
+    }
+    .hud {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      font-size: 17px;
+      font-weight: bold;
+    }
+    .controls {
+      margin-top: 12px;
+      display: flex;
+      gap: 8px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    button {
+      padding: 8px 16px;
+      font-size: 14px;
+      border: none;
+      border-radius: 6px;
+      background-color: #38bdf8;
+      color: #0f172a;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button:hover { background-color: #7dd3fc; }
+    button:disabled { background-color: #475569; color: #94a3b8; cursor: not-allowed; }
+    .btn-wav {
+      background-color: #334155;
+      color: #e2e8f0;
+      font-weight: normal;
+      font-size: 13px;
+    }
+    .btn-wav:hover { background-color: #475569; }
+    .panel {
+      background-color: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 20px;
+      width: 240px;
+    }
+    .panel h3 {
+      margin-top: 0;
+      border-bottom: 1px solid #334155;
+      padding-bottom: 8px;
+      color: #38bdf8;
+    }
+    #leaderboard {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      font-size: 14px;
+    }
+    #leaderboard li {
+      display: flex;
+      justify-content: space-between;
+      padding: 6px 0;
+      border-bottom: 1px solid #1e293b;
+    }
+    .hint {
+      font-size: 13px;
+      color: #94a3b8;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="game-box">
+    <div class="hud">
+      <span>分數：<span id="score">0</span></span>
+      <span>生命：<span id="lives">❤️❤️❤️</span></span>
+      <span id="statusText">準備開始</span>
+    </div>
+    <canvas id="gameCanvas" width="380" height="480"></canvas>
+    <div class="controls">
+      <button id="startBtn" onclick="startGame()">開始遊戲</button>
+      <button class="btn-wav" onclick="downloadWav('1.wav', 420, 0.08)">下載 1.wav (碰牆)</button>
+      <button class="btn-wav" onclick="downloadWav('2.wav', 720, 0.10)">下載 2.wav (碰球拍)</button>
+    </div>
+    <div class="hint">操作方式：移動滑鼠 或 使用鍵盤 ← → 方向鍵</div>
+  </div>
+
+  <div class="panel">
+    <h3>🏆 雲端排行榜 (Top 5)</h3>
+    <ul id="leaderboard">
+      <li>載入中...</li>
+    </ul>
+  </div>
+
+  <script>
+    // 替換為部署後的 GAS 網頁應用程式網址（結尾為 /exec）
+    const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbzL9ViWZkbfpMnxJblS07cKE0naotPUwFwCQlIB2B4OkgY6fZQKcritLBSijrecTyCh/exec';
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const statusEl = document.getElementById('statusText');
+    const startBtn = document.getElementById('startBtn');
+    const leaderboardEl = document.getElementById('leaderboard');
+
+    // --- WAV 音效產生與播放工具 ---
+    function createWavBlob(frequency, durationSec) {
+      const sampleRate = 44100;
+      const numSamples = Math.floor(sampleRate * durationSec);
+      const buffer = new ArrayBuffer(44 + numSamples * 2);
+      const view = new DataView(buffer);
+
+      const writeStr = (offset, str) => {
+        for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+      };
+
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + numSamples * 2, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true); // PCM
+      view.setUint16(22, 1, true); // Mono
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, numSamples * 2, true);
+
+      for (let i = 0; i < numSamples; i++) {
+        const t = i / sampleRate;
+        const envelope = Math.max(0, 1 - i / numSamples); // 淡出避免爆音
+        const sample = Math.sin(2 * Math.PI * frequency * t) * 0.45 * envelope;
+        view.setInt16(44 + i * 2, sample * 0x7fff, true);
+      }
+      return new Blob([buffer], { type: 'audio/wav' });
+    }
+
+    const fallbackWallUrl = URL.createObjectURL(createWavBlob(420, 0.08));
+    const fallbackPaddleUrl = URL.createObjectURL(createWavBlob(720, 0.10));
+
+    function downloadWav(filename, freq, duration) {
+      const blob = createWavBlob(freq, duration);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      a.click();
+    }
+
+    function playSound(filePath, fallbackUrl) {
+      const audio = new Audio(filePath);
+      audio.play().catch(() => {
+        // 若資料夾尚未放入 1.wav / 2.wav，自動改播內建 WAV
+        new Audio(fallbackUrl).play().catch(() => {});
+      });
+    }
+
+    // --- 遊戲參數設定（普通速度） ---
+    const NORMAL_SPEED = 3.6;
+    let ball = { x: 190, y: 240, radius: 9, dx: NORMAL_SPEED, dy: -NORMAL_SPEED };
+    let paddle = { width: 90, height: 12, x: (canvas.width - 90) / 2, y: canvas.height - 28, speed: 7 };
+    let score = 0;
+    let lives = 3;
+    let isRunning = false;
+    let animationId = null;
+    let rightPressed = false;
+    let leftPressed = false;
+
+    // 鍵盤與滑鼠事件
+    document.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight') rightPressed = true;
+      if (e.key === 'ArrowLeft') leftPressed = true;
+    });
+    document.addEventListener('keyup', e => {
+      if (e.key === 'ArrowRight') rightPressed = false;
+      if (e.key === 'ArrowLeft') leftPressed = false;
+    });
+    canvas.addEventListener('mousemove', e => {
+      const rect = canvas.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      paddle.x = Math.max(0, Math.min(canvas.width - paddle.width, mouseX - paddle.width / 2));
+    });
+
+    function updateLivesDisplay() {
+      livesEl.textContent = lives > 0 ? '❤️'.repeat(lives) : '💀';
+    }
+
+    function resetBallPosition() {
+      paddle.x = (canvas.width - paddle.width) / 2;
+      ball.x = canvas.width / 2;
+      ball.y = paddle.y - ball.radius - 4;
+      ball.dx = (Math.random() > 0.5 ? 1 : -1) * NORMAL_SPEED;
+      ball.dy = -NORMAL_SPEED;
+    }
+
+    function startGame() {
+      if (isRunning) return;
+      score = 0;
+      lives = 3;
+      scoreEl.textContent = score;
+      updateLivesDisplay();
+      resetBallPosition();
+
+      isRunning = true;
+      startBtn.disabled = true;
+      statusEl.textContent = '遊戲中';
+      gameLoop();
+    }
+
+    function drawFrame() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // 繪製綠色球
+      ctx.beginPath();
+      ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+      ctx.fillStyle = '#22c55e'; // Green
+      ctx.fill();
+      ctx.closePath();
+
+      // 繪製紅色球拍
+      ctx.fillStyle = '#ef4444'; // Red
+      ctx.fillRect(paddle.x, paddle.y, paddle.width, paddle.height);
+    }
+
+    function gameLoop() {
+      if (!isRunning) return;
+
+      drawFrame();
+
+      // 鍵盤移動球拍
+      if (rightPressed && paddle.x < canvas.width - paddle.width) paddle.x += paddle.speed;
+      if (leftPressed && paddle.x > 0) paddle.x -= paddle.speed;
+
+      // 移動球
+      ball.x += ball.dx;
+      ball.y += ball.dy;
+
+      // 左右牆壁反彈 -> 播放 1.wav
+      if (ball.x + ball.radius > canvas.width) {
+        ball.x = canvas.width - ball.radius;
+        ball.dx = -ball.dx;
+        playSound('1.wav', fallbackWallUrl);
+      } else if (ball.x - ball.radius < 0) {
+        ball.x = ball.radius;
+        ball.dx = -ball.dx;
+        playSound('1.wav', fallbackWallUrl);
+      }
+
+      // 頂部牆壁反彈 -> 播放 1.wav
+      if (ball.y - ball.radius < 0) {
+        ball.y = ball.radius;
+        ball.dy = -ball.dy;
+        playSound('1.wav', fallbackWallUrl);
+      }
+
+      // 球拍碰撞偵測 -> +1 分並播放 2.wav
+      if (
+        ball.dy > 0 &&
+        ball.y + ball.radius >= paddle.y &&
+        ball.y - ball.radius <= paddle.y + paddle.height &&
+        ball.x >= paddle.x &&
+        ball.x <= paddle.x + paddle.width
+      ) {
+        ball.y = paddle.y - ball.radius;
+        ball.dy = -ball.dy;
+        score++;
+        scoreEl.textContent = score;
+        playSound('2.wav', fallbackPaddleUrl);
+      }
+
+      // 掉球處理（可死 3 次）
+      if (ball.y - ball.radius > canvas.height) {
+        lives--;
+        updateLivesDisplay();
+
+        if (lives > 0) {
+          // 還有生命：重置球位置並短暫停頓 0.8 秒再發球
+          isRunning = false;
+          cancelAnimationFrame(animationId);
+          statusEl.textContent = `掉球！剩餘 ${lives} 次機會`;
+          resetBallPosition();
+          drawFrame();
+
+          setTimeout(() => {
+            statusEl.textContent = '遊戲中';
+            isRunning = true;
+            gameLoop();
+          }, 800);
+          return;
+        } else {
+          // 3 次機會用完 -> Game Over
+          handleGameOver();
+          return;
+        }
+      }
+
+      animationId = requestAnimationFrame(gameLoop);
+    }
+
+    async function handleGameOver() {
+      isRunning = false;
+      cancelAnimationFrame(animationId);
+      statusEl.textContent = '遊戲結束！';
+      startBtn.disabled = false;
+
+      if (score > 0 && GAS_API_URL.startsWith('http')) {
+        const playerName = prompt(`遊戲結束！您的分數是 ${score} 分。\n請輸入姓名上傳至雲端排行榜（按取消略過）：`, 'Player');
+        if (playerName) {
+          await saveScoreToGAS(playerName, score);
+        }
+      }
+    }
+
+    async function loadLeaderboard() {
+      if (!GAS_API_URL.startsWith('http')) {
+        leaderboardEl.innerHTML = '<li>請先設定 GAS_API_URL</li>';
+        return;
+      }
+      try {
+        const res = await fetch(`${GAS_API_URL}?action=get`);
+        const data = await res.json();
+        renderLeaderboard(data.leaderboard);
+      } catch (err) {
+        leaderboardEl.innerHTML = '<li>排行榜載入失敗</li>';
+      }
+    }
+
+    async function saveScoreToGAS(name, score) {
+      leaderboardEl.innerHTML = '<li>上傳分數中...</li>';
+      try {
+        const url = `${GAS_API_URL}?action=save&name=${encodeURIComponent(name)}&score=${encodeURIComponent(score)}`;
+        const res = await fetch(url);
+        const data = await res.json();
+        renderLeaderboard(data.leaderboard);
+      } catch (err) {
+        leaderboardEl.innerHTML = '<li>分數上傳失敗</li>';
+      }
+    }
+
+    function renderLeaderboard(list) {
+      if (!list || list.length === 0) {
+        leaderboardEl.innerHTML = '<li>目前尚無紀錄</li>';
+        return;
+      }
+      leaderboardEl.innerHTML = list.map((item, idx) =>
+        `<li><span>#${idx + 1} ${item.name}</span><strong>${item.score} 分</strong></li>`
+      ).join('');
+    }
+
+    // 初始畫面與載入排行榜
+    resetBallPosition();
+    drawFrame();
+    loadLeaderboard();
+  </script>
+</body>
+</html>
